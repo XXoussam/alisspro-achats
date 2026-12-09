@@ -494,7 +494,7 @@ with assistant:
             actif = sb.table("conversations").insert(
                 {"titre": question[:45] + ("…" if len(question) > 45 else "")}).execute().data[0]["id"]
         sb.table("messages").insert([
-            {"conversation_id": actif, "role": "user", "content": question},
+            {"conversation_id": actif, "role": "user", "content": question, "cache": False},  # same keys on both rows
             {"conversation_id": actif, "role": "assistant", "content": reponse, "cache": en_cache}]).execute()
         sb.table("conversations").update({"maj": dt.datetime.now(dt.timezone.utc).isoformat()})             .eq("id", actif).execute()
         st.session_state.pop("convs")  # re-read once: new title / new order
