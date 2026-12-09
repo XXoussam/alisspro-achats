@@ -4,7 +4,7 @@ google-auth==2.63.3
 openai==2.31.0
 pydantic==2.12.5
 python-dotenv==1.2.2
-pandas==2.2.3
+pandas==2.3.3
 altair==6.2.2
 PyMuPDF==1.27.2.3
 supabase==2.33.0

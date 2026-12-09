@@ -24,6 +24,7 @@ from supabase import AuthApiError, create_client
 from factures import HERE, MODELE, openai, SHEET_ID, SHEET_URL, google, importer, lister_drive, telecharger
 
 st.set_page_config(page_title="ALISSPRO · Achats", page_icon="🥐", layout="wide")
+st.secrets.load_if_toml_exists()  # Streamlit Cloud secrets -> os.environ (OpenAI, Supabase, Google keys)
 VIOLET, GRIS, TEXTE, DISCRET = "#7b6cf6", "#2a2a33", "#f2f2f5", "#9a9aa5"
 
 st.markdown(f"""<style>

@@ -73,6 +73,12 @@ class Rapprochement(BaseModel):
 # ---------- Google ----------
 
 def google():
+    """On this PC: credentials.json + token.json. On a server (Streamlit Cloud): token.json's content
+    in the GOOGLE_TOKEN secret, since there is no browser there to log in."""
+    if not (HERE / "token.json").exists() and os.environ.get("GOOGLE_TOKEN", "").strip():
+        from google.oauth2.credentials import Credentials
+        return gspread.authorize(Credentials.from_authorized_user_info(
+            json.loads(os.environ["GOOGLE_TOKEN"]), gspread.auth.DEFAULT_SCOPES))
     return gspread.oauth(credentials_filename=HERE / "credentials.json",
                          authorized_user_filename=HERE / "token.json")
 
