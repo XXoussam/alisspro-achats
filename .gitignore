@@ -1,0 +1,17 @@
+# secrets: never in git
+.env
+credentials.json
+token.json
+.streamlit/secrets.toml
+
+# business data and local caches (the real data lives in Drive, Google Sheets and Supabase)
+factures/
+json/
+sauvegardes/
+conversations*.json
+cache_reponses.*
+*.xlsx
+
+# local tooling
+__pycache__/
+.claude/
