@@ -206,7 +206,7 @@ def travailler(fa):
             m["etat"], m["etape"] = "en cours", "Lecture des tableaux"
         try:
             m["rapport"] = importer([m["chemin"]], etape=lambda t: m.update(etape=t))
-            m["etat"] = "doublon" if "doublon" in m["rapport"] and "OK " not in m["rapport"] else "terminé"
+            m["etat"] = "doublon" if m["rapport"].startswith("DÉJÀ CONNUE") else "terminé"
         except Exception as e:  # one bad invoice must not stop the others
             m["etat"], m["rapport"] = "erreur", f"ERREUR : {e}"
         m["fin"] = time.time()

@@ -10,6 +10,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -42,6 +43,7 @@ class Facture(BaseModel):
     numero: str
     date: dt.date
     total_ht: float
+    total_ttc: float  # only used to name the file in Drive, like the existing ones
     lignes: list[Ligne]
 
 
@@ -105,26 +107,58 @@ def ecrire(sh, tables):
         {"range": f"'{nom}'!A1", "values": [[cell(v) for v in r] for r in rows]} for nom, rows in tables.items()]})
 
 
-def envoyer_drive(gc, nom, data: bytes):
-    """Uploads the PDF to the invoices folder unless the same file (same content, whatever its name) is there.
-    A different file with an already-used name gets a suffix, so both stay visible."""
-    s = gc.http_client.session
-    r = s.get("https://www.googleapis.com/drive/v3/files", params={
+def dossier_drive(gc):
+    """Files of the invoices folder: name and md5 (same md5 = same file, whatever its name)."""
+    r = gc.http_client.session.get("https://www.googleapis.com/drive/v3/files", params={
         "q": f"'{DRIVE_FOLDER_ID}' in parents and trashed = false",
         "fields": "files(name,md5Checksum)", "pageSize": 1000})
     r.raise_for_status()
-    presents = r.json()["files"]
-    md5 = hashlib.md5(data).hexdigest()
-    doublon = next((f["name"] for f in presents if f.get("md5Checksum") == md5), None)
-    if doublon:
-        return f"doublon, déjà dans Drive sous « {doublon} » : pas renvoyé"
+    return r.json()["files"]
+
+
+def envoyer_drive(gc, nom, data: bytes, presents):
+    """Uploads the PDF to the invoices folder; returns (file id, name used).
+    A name already taken by another file gets a suffix, so both stay visible."""
     if any(f["name"] == nom for f in presents):
-        nom = f"{Path(nom).stem} ({md5[:6]}).pdf"
+        nom = f"{Path(nom).stem} ({hashlib.md5(data).hexdigest()[:6]}).pdf"
+    s = gc.http_client.session
     r = s.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
                json={"name": nom, "parents": [DRIVE_FOLDER_ID]})
     r.raise_for_status()
-    s.put(r.headers["Location"], data=data, headers={"Content-Type": "application/pdf"}).raise_for_status()
-    return f"envoyé dans Drive sous « {nom} »"
+    r = s.put(r.headers["Location"], data=data, headers={"Content-Type": "application/pdf"})
+    r.raise_for_status()
+    return r.json()["id"], nom
+
+
+def retirer_drive(gc, file_id):
+    """Moves a file to the Drive trash (recoverable for 30 days)."""
+    gc.http_client.session.patch(f"https://www.googleapis.com/drive/v3/files/{file_id}",
+                                 json={"trashed": True}).raise_for_status()
+
+
+def nom_facture(f: Facture):
+    """Same pattern as the existing files: 2026-12-04_Distripates-Fedipat_Facture-VFA1026040576_174.79EUR.pdf"""
+    def propre(t):
+        return re.sub(r"[^\w.]+", "-", t).strip("-")
+    return f"{f.date}_{propre(f.fournisseur)}_Facture-{propre(f.numero)}_{f.total_ttc:.2f}EUR.pdf"
+
+
+def verifier(extraction: Extraction):
+    """What the model read must hold together, or the invoice is rejected (nothing sent, nothing written)."""
+    if not extraction.factures:
+        raise ValueError("aucune facture trouvée dans le PDF")
+    for f in extraction.factures:
+        if not dt.date(2020, 1, 1) <= f.date <= dt.date.today() + dt.timedelta(days=31):
+            # a misread year would make the duplicate guard skip a new invoice without a word
+            raise ValueError(f"date de facture lue invalide ({f.date})")
+        if not f.lignes:
+            raise ValueError(f"facture n°{f.numero} : aucune ligne lue")
+        ecart = sum(l.total_ht for l in f.lignes) - f.total_ht
+        if abs(ecart) > max(0.05, 0.01 * abs(f.total_ht)):
+            raise ValueError(f"facture n°{f.numero} : la somme des lignes ({f.total_ht + ecart:.2f} €) ne donne pas "
+                             f"le total HT ({f.total_ht:.2f} €), lecture incomplète")
+        if f.total_ttc < f.total_ht - 0.01:
+            raise ValueError(f"facture n°{f.numero} : total TTC ({f.total_ttc}) inférieur au total HT ({f.total_ht})")
 
 
 def lister_drive(gc):
@@ -162,6 +196,7 @@ def connus(produits):
 
 def extraire(pdf: Path, par_fournisseur, categories) -> Extraction:
     consigne = f"""Extrais chaque facture de ce PDF (un PDF peut en contenir plusieurs). Une ligne par article facturé, frais compris (livraison, gasoil...), montants HT.
+- total_ht et total_ttc : totaux de la facture hors taxes et toutes taxes comprises.
 - date : date de la facture, année sur 4 chiffres (une date imprimée 04/12/26 est le 4 décembre 2026).
 - quantite et prix_unitaire_ht dans la même unité (kg, pièce, carton...), de sorte que quantite x prix_unitaire_ht = total_ht de la ligne.
 - fournisseur : si c'est l'un de ceux-ci, reprends exactement son nom : {list(par_fournisseur)}. Le nom peut n'apparaître que dans le logo.
@@ -310,10 +345,7 @@ def fusionner(tables, facture: Facture) -> str:
         ligne_f[3] = max(ligne_f[3], facture.date)
         ligne_f[6] = round(ligne_f[6] + facture.total_ht, 2)
 
-    ecart = round(sum(l.total_ht for l in facture.lignes) - facture.total_ht, 2)
     rapport = f"OK {facture.fournisseur} n°{facture.numero} du {facture.date} : {len(facture.lignes)} lignes, {facture.total_ht} € HT"
-    if ecart:
-        rapport += f"\n   ! somme des lignes - total facture = {ecart} € : vérifier"
     if nouveaux:
         rapport += "\n   nouveaux produits : " + "; ".join(nouveaux)
     if prix_changes:
@@ -322,41 +354,68 @@ def fusionner(tables, facture: Facture) -> str:
 
 
 def importer(pdfs, etape=print):
-    """PDF paths -> Drive upload + OpenAI extraction (cached in json/) + merge into the Google Sheet.
-    etape(text) is called at each step, for progress display."""
+    """Each PDF is all-or-nothing: AI reading + checks -> merge in memory -> Drive upload (proper name)
+    -> one Google Sheet write. If any step fails, nothing is written, and a file already sent to Drive
+    is moved back out of it. etape(text) is called at each step, for progress display."""
     gc = google()
     sh = gc.open_by_key(SHEET_ID)
+    return "\n".join(importer_un(gc, sh, Path(pdf), etape) for pdf in pdfs)
+
+
+def importer_un(gc, sh, pdf, etape):
+    data = pdf.read_bytes()
+    md5 = hashlib.md5(data).hexdigest()
+    etape("Lecture des tableaux")
     tables = {nom: lire(sh, nom) for nom in ("Produits", "Fournisseurs", "Comparaison", "Économies")}
     avant = {(r[0], r[1]) for r in tables["Produits"][1:]}
-    par_fournisseur, categories = connus(tables["Produits"])
+    presents = dossier_drive(gc)
+    deja = next((f["name"] for f in presents if f.get("md5Checksum") == md5), None)
+
+    # keyed by content: the same PDF under another name is never sent to OpenAI twice
     JSON_DIR.mkdir(exist_ok=True)
-    rapports = []
-    for pdf in map(Path, pdfs):
-        data = pdf.read_bytes()
-        etape("Envoi dans Google Drive")
-        rapports.append(f"{pdf.name} : {envoyer_drive(gc, pdf.name, data)}")
-        # keyed by content: the same PDF under another name is never sent to OpenAI twice
-        out = JSON_DIR / f"{hashlib.md5(data).hexdigest()}.json"
-        if out.exists():
-            extraction = Extraction.model_validate_json(out.read_text(encoding="utf-8"))
-        else:
-            etape("Lecture de la facture par l'IA")
-            extraction = extraire(pdf, par_fournisseur, categories)
-            # a misread year would make the duplicate guard skip a new invoice without a word: fail loudly instead
-            mauvaises = [f.date for f in extraction.factures
-                         if not dt.date(2020, 1, 1) <= f.date <= dt.date.today() + dt.timedelta(days=31)]
-            if mauvaises:
-                raise RuntimeError(f"{pdf.name} : date de facture lue invalide ({mauvaises[0]}), rien n'a été ajouté")
-            out.write_text(extraction.model_dump_json(indent=2), encoding="utf-8")
-        for f in sorted(extraction.factures, key=lambda f: f.date):
-            rapports.append(fusionner(tables, f))
+    out = JSON_DIR / f"{md5}.v2.json"
+    if out.exists():
+        extraction = Extraction.model_validate_json(out.read_text(encoding="utf-8"))
+    else:
+        etape("Lecture de la facture par l'IA")
+        extraction = extraire(pdf, *connus(tables["Produits"]))
+        try:
+            verifier(extraction)
+        except ValueError as e:
+            raise RuntimeError(f"{pdf.name} : {e}. Rien n'a été envoyé ni écrit.") from None
+        out.write_text(extraction.model_dump_json(indent=2), encoding="utf-8")
+
+    rapports = [fusionner(tables, f) for f in sorted(extraction.factures, key=lambda f: f.date)]
+    if all(r.startswith("IGNORÉE") for r in rapports):
+        ou = f"déjà dans Drive sous « {deja} »" if deja else "pas envoyée dans Drive"
+        return f"DÉJÀ CONNUE {pdf.name} : déjà comptée dans les tableaux, {ou}, rien n'a changé.\n" + "\n".join(rapports)
+
     nouveaux = {(r[0], r[1]): r[4] for r in tables["Produits"][1:] if (r[0], r[1]) not in avant}
     if nouveaux:
         etape("Recherche des produits comparables")
         r = rapprocher([(f, p, prix) for (f, p), prix in nouveaux.items()], tables["Produits"], tables["Comparaison"])
         rapports.append(ajouter_comparaisons(tables, r, nouveaux) or "   aucun produit comparable chez un autre fournisseur")
+
+    fichier = None
+    if deja:
+        rapports.insert(0, f"{pdf.name} : déjà dans Drive sous « {deja} »")
+    else:
+        etape("Envoi dans Google Drive")
+        fichier, nom = envoyer_drive(gc, nom_facture(extraction.factures[0]), data, presents)
+        rapports.insert(0, f"{pdf.name} : envoyée dans Drive sous « {nom} »")
     etape("Mise à jour du Google Sheet")
-    ecrire(sh, tables)
+    try:
+        ecrire(sh, tables)  # one request for all tabs: written entirely or not at all
+    except Exception as e:
+        if fichier:
+            try:
+                retirer_drive(gc, fichier)
+            except Exception as e2:
+                raise RuntimeError(f"{pdf.name} : Google Sheet non mis à jour ({e}), et la facture n'a pas pu être "
+                                   f"retirée de Drive ({e2}) : supprimez « {nom} » à la main.") from e
+            raise RuntimeError(f"{pdf.name} : Google Sheet non mis à jour ({e}). La facture a été retirée de Drive "
+                               "(corbeille) : rien n'a changé, vous pouvez la renvoyer.") from e
+        raise
     return "\n".join(x for x in rapports if x)
 
 
