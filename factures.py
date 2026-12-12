@@ -24,7 +24,7 @@ JSON_DIR = HERE / "json"
 SHEET_ID = "1a0-sXH4sXYs8znkdCZU53Lzf5ZPKeN2ma5rkN306rqk"  # "Fournisseurs ALISSPRO — produits et comparaison"
 DRIVE_FOLDER_ID = "1h9RxPl3IM_-LLtGVqWvDWR7RSHoJikyP"       # dossier des factures
 SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}"
-MODELE = "gpt-5"  # OpenAI model for invoice reading and the chat
+MODELE = "gpt-6.2-sol"  # OpenAI model for invoice reading and the chat (gpt-5 was shut down on 2026-12-11)
 EPOCH = dt.date(1899, 12, 30)  # Google Sheets date serial 0
 DATE_COLS = {"Produits": (6, 7), "Fournisseurs": (2, 3)}
 
