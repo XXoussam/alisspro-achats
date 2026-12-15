@@ -467,12 +467,15 @@ with assistant:
     if question:
         messages = messages + [{"role": "user", "content": question}]
         # same questions in the same order, on the same data -> same answer, no API call
-        cle = version + "|" + "\n".join(" ".join(m["content"].lower().split()).rstrip(" ?!.")
+        cle = "v2|" + version + "|" + "\n".join(" ".join(m["content"].lower().split()).rstrip(" ?!.")
                                         for m in messages if m["role"] == "user")
         systeme = ("Tu aides le gérant de 2 boulangeries parisiennes (ALISSPRO 75011, OSO SARL 75018) à choisir "
                    "ses fournisseurs. Réponds en français, court et concret, chiffres HT. Pour recommander un "
                    "fournisseur, pars de la section « Meilleur prix par produit comparé » ; un produit absent de "
-                   "cette section n'a été trouvé que chez un seul fournisseur (voir le catalogue). Base-toi uniquement "
+                   "cette section n'a été trouvé que chez un seul fournisseur (voir le catalogue). Compare toujours le "
+                   "dernier prix de chaque fournisseur, jamais un ancien prix ni une moyenne (total acheté / quantité). "
+                   "Si un fournisseur a le même produit sous plusieurs noms proches dans le catalogue, prends celui "
+                   "dont la date de dernier achat est la plus récente. Base-toi uniquement "
                    "sur ces données extraites des factures et dis-le quand une donnée manque.\n\n" + donnees)
         with zone:
             st.chat_message("user").markdown(question)
